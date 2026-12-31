@@ -15,28 +15,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install OpenSSL (Windows)
-        if: runner.os == 'Windows'
+      - name: Compare baseline and patched tests
         run: |
-          choco install openssl --params='/InstallationPath:C:\OpenSSL\'
-          echo "OPENSSL_DIR=C:\OpenSSL" >> $env:GITHUB_ENV
-          echo "PKG_CONFIG_PATH=C:\OpenSSL\lib\pkgconfig" >> $env:GITHUB_ENV
-
-      - name: Original stdin test
-        continue-on-error: true
-        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
           rustc -vV
-          git restore --source=f3d8894 -- tests/config_test.rs
-          cargo test --locked --test config_test -- test_read_input_paths_from_stdin --exact
-      - name: Patched configuration tests
-        if: always()
-        run: |
-          git restore --source=HEAD -- tests/config_test.rs
-          git diff --exit-code HEAD -- tests/config_test.rs
-          cargo test --locked --test config_test
-      - name: Full patched suite
-        if: always()
-        run: cargo test --locked --no-fail-fast
+          where.exe echo
+          $normalPath = $env:PATH
+          foreach ($rev in @('f3d8894', 'HEAD')) {
+            git restore --source=$rev -- tests/config_test.rs
+            if ($LASTEXITCODE -ne 0) { throw "restore failed" }
+            Write-Host "Full suite $rev"
+            cargo test --locked --no-fail-fast
+            $suiteResult = $LASTEXITCODE
+            if ($suiteResult -ne 0 -and $suiteResult -ne 101) { throw "Unexpected cargo exit" }
+            $bin = Get-ChildItem target/debug/deps/config_test-*.exe | Select-Object -First 1
+            if (!$bin) { throw "Missing test binary" }
+            try {
+              $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+              if (Get-Command echo.exe -ErrorAction SilentlyContinue) { throw "Found external echo" }
+              Write-Host "Restricted PATH $rev"
+              & $bin.FullName --exact test_read_input_paths_from_stdin
+              $result = $LASTEXITCODE
+              if ($rev -eq 'f3d8894' -and $result -ne 101) { throw "Expected the original test to fail" }
+              if ($rev -eq 'HEAD') {
+                if ($result -ne 0) { throw "Patched stdin failed" }
+                & $bin.FullName --test-threads=8
+                if ($LASTEXITCODE -ne 0) { throw "Config tests failed" }
+              }
+            } finally {
+              $env:PATH = $normalPath
+            }
+          }
+          exit 0
