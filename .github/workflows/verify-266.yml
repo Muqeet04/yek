@@ -1,0 +1,42 @@
+name: Verify Yek 266 on Windows
+on:
+  push:
+    branches: [verify/windows-266]
+permissions:
+  contents: read
+env:
+  OPENSSL_STATIC: true
+  PKG_CONFIG_ALLOW_CROSS: true
+  CARGO_TERM_COLOR: never
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install OpenSSL (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install openssl --params='/InstallationPath:C:\OpenSSL\'
+          echo "OPENSSL_DIR=C:\OpenSSL" >> $env:GITHUB_ENV
+          echo "PKG_CONFIG_PATH=C:\OpenSSL\lib\pkgconfig" >> $env:GITHUB_ENV
+
+      - name: Original stdin test
+        continue-on-error: true
+        run: |
+          rustc -vV
+          git restore --source=f3d8894 -- tests/config_test.rs
+          cargo test --locked --test config_test -- test_read_input_paths_from_stdin --exact
+      - name: Patched configuration tests
+        if: always()
+        run: |
+          git restore --source=HEAD -- tests/config_test.rs
+          git diff --exit-code HEAD -- tests/config_test.rs
+          cargo test --locked --test config_test
+      - name: Full patched suite
+        if: always()
+        run: cargo test --locked --no-fail-fast
